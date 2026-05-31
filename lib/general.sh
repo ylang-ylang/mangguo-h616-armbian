@@ -273,15 +273,18 @@ improved_git()
 	local retries=3
 	local delay=10
 	local count=1
-	while [ $count -lt $retries ]; do
+	local status=1
+	while [ $count -le $retries ]; do
 		$realgit "$@"
-		if [[ $? -eq 0 || -f .git/index.lock ]]; then
+		status=$?
+		if [[ $status -eq 0 || -f .git/index.lock ]]; then
 			retries=0
 			break
 		fi
 	let count=$count+1
 	sleep $delay
 	done
+	return $status
 
 }
 
@@ -395,7 +398,11 @@ waiter_local_git ()
 
 	if ! $offline; then
 		for t_name in $(git remote show);do
-			improved_git fetch $t_name
+			if [ -f .git/shallow ]; then
+				display_alert "Skipping full fetch for shallow source" "$t_name" "info"
+			else
+				improved_git fetch $t_name
+			fi
 		done
 	fi
 
@@ -454,6 +461,11 @@ fetch_from_repo()
 	local ref=$3
 	local ref_subdir=$4
 
+	if [[ -z $url ]]; then
+		display_alert "Skipping git source with empty URL" "$dir" "wrn"
+		return 0
+	fi
+
 	# Set GitHub mirror before anything else touches $url
 	url=${url//'https://github.com/'/$GITHUB_SOURCE'/'}
 
@@ -494,8 +506,11 @@ fetch_from_repo()
 	#  Check the folder as a git repository.
 	#  Then the target URL matches the local URL.
 
+	local origin_url origin_match
+	origin_url=$(git remote get-url origin 2>/dev/null || true)
+	origin_match=$(sed 's/^.*@//' <<< "$origin_url" | sed 's/^.*\/\///')
 	if [[ "$(git rev-parse --git-dir 2>/dev/null)" == ".git" && \
-		  "$url" != *"$(git remote get-url origin | sed 's/^.*@//' | sed 's/^.*\/\///' 2>/dev/null)" ]]; then
+		  ( -z $origin_url || -z $origin_match || "$url" != *"$origin_match" ) ]]; then
 		display_alert "Remote URL does not match, removing existing local copy"
 		rm -rf .git ./*
 	fi
@@ -549,11 +564,16 @@ fetch_from_repo()
 
 		# remote was updated, fetch and check out updates
 		display_alert "Fetching updates"
+		local fetch_status=0
 		case $ref_type in
-			branch) improved_git fetch --depth 200 origin "${ref_name}" ;;
-			tag) improved_git fetch --depth 200 origin tags/"${ref_name}" ;;
-			head) improved_git fetch --depth 200 origin HEAD ;;
+			branch) improved_git fetch --depth 200 origin "${ref_name}"; fetch_status=$? ;;
+			tag) improved_git fetch --depth 200 origin tags/"${ref_name}"; fetch_status=$? ;;
+			head) improved_git fetch --depth 200 origin HEAD; fetch_status=$? ;;
 		esac
+		if [[ $fetch_status -ne 0 ]]; then
+			display_alert "Fetch failed" "$url $ref_name" "wrn"
+			return $fetch_status
+		fi
 
 		# commit type needs support for older git servers that doesn't support fetching id directly
 		if [[ $ref_type == commit ]]; then
@@ -600,11 +620,18 @@ fetch_from_repo()
 	if [[ -f .gitmodules ]]; then
 		display_alert "Updating submodules" "" "ext"
 		# FML: http://stackoverflow.com/a/17692710
-		for i in $(git config -f .gitmodules --get-regexp path | awk '{ print $2 }'); do
+		for submodule_key in $(git config -f .gitmodules --get-regexp path | awk '{ print $1 }'); do
 			cd "${SRC}/cache/sources/${workdir}" || exit
+			local i=${submodule_key#submodule.}
+			i=${i%.path}
 			local surl sref
 			surl=$(git config -f .gitmodules --get "submodule.$i.url")
 			sref=$(git config -f .gitmodules --get "submodule.$i.branch")
+			i=$(git config -f .gitmodules --get "submodule.$i.path")
+			if [[ -z $surl || -z $i ]]; then
+				display_alert "Skipping submodule with incomplete .gitmodules entry" "$submodule_key" "wrn"
+				continue
+			fi
 			if [[ -n $sref ]]; then
 				sref="branch:$sref"
 			else

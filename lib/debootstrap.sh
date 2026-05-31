@@ -330,7 +330,13 @@ create_rootfs_cache()
 			${PROGRESS_LOG_TO_FILE:+' | tee -a $DEST/${LOG_SUBPATH}/debootstrap.log'} \
 			${OUTPUT_VERYSILENT:+' >/dev/null 2>/dev/null'} ';EVALPIPE=(${PIPESTATUS[@]})'
 
-		[[ ${EVALPIPE[0]} -ne 0 ]] && exit_with_error "MD5 sums check of installed packages failed"
+		if [[ ${EVALPIPE[0]} -ne 0 ]]; then
+			if [[ $DEBSUMS_FATAL == yes ]]; then
+				exit_with_error "MD5 sums check of installed packages failed"
+			else
+				display_alert "MD5 sums check of installed packages failed" "continuing" "wrn"
+			fi
+		fi
 
 		# Remove packages from packages.uninstall
 
